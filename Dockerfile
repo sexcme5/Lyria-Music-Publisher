@@ -1,0 +1,12 @@
+FROM python:3.11-slim
+
+WORKDIR /app
+COPY . .
+
+ENV HOST=0.0.0.0
+ENV PORT=8790
+ENV PYTHONUNBUFFERED=1
+
+EXPOSE 8790
+
+CMD ["python3", "server.py"]

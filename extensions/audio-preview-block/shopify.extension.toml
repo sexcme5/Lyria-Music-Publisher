@@ -1,0 +1,6 @@
+api_version = "2025-10"
+
+[[extensions]]
+name = "Lyria Audio Preview Player"
+handle = "lyria-audio-preview"
+type = "theme"

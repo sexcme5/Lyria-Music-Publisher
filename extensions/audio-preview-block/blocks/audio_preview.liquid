@@ -1,0 +1,57 @@
+{% assign preview_url = product.metafields.lyria_studio.preview_audio_url.value %}
+{% assign track_meta = product.metafields.lyria_studio.track_meta.value %}
+
+{% if preview_url != blank %}
+  <div class="lyria-storefront-player" style="
+    border: 1px solid {{ block.settings.border_color }};
+    background: {{ block.settings.bg_color }};
+    color: {{ block.settings.text_color }};
+    border-radius: 12px;
+    padding: 14px 16px;
+    margin: 14px 0;
+  ">
+    <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:8px;flex-wrap:wrap;">
+      <strong style="font-size:14px;">{{ block.settings.heading | escape }}</strong>
+      {% if track_meta != blank %}
+        <span style="font-size:12px;opacity:0.75;">{{ track_meta | escape }}</span>
+      {% endif %}
+    </div>
+    <audio controls preload="metadata" controlsList="nodownload" style="width:100%;">
+      <source src="{{ preview_url | escape }}" type="audio/mpeg" />
+      Your browser does not support audio playback.
+    </audio>
+  </div>
+{% endif %}
+
+{% schema %}
+{
+  "name": "Audio Track Preview",
+  "target": "section",
+  "settings": [
+    {
+      "type": "text",
+      "id": "heading",
+      "label": "Player Heading",
+      "default": "Preview Track (30s)"
+    },
+    {
+      "type": "color",
+      "id": "bg_color",
+      "label": "Background Color",
+      "default": "#111827"
+    },
+    {
+      "type": "color",
+      "id": "text_color",
+      "label": "Text Color",
+      "default": "#f8fafc"
+    },
+    {
+      "type": "color",
+      "id": "border_color",
+      "label": "Border Color",
+      "default": "#334155"
+    }
+  ]
+}
+{% endschema %}

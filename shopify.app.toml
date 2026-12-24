@@ -1,0 +1,29 @@
+# Shopify App configuration for Lyria Music Publisher
+# Fill in client_id and application_url from your Shopify Partners dashboard before running `shopify app deploy`.
+
+client_id = "fa60d6a5e9455833fd51dfac9ea3456a"
+name = "Lyria Music Publisher"
+application_url = "https://lyria-music-publisher.onrender.com"
+embedded = true
+
+[build]
+automatically_update_urls_on_dev = true
+
+[access_scopes]
+scopes = "read_products,write_products,write_files"
+
+[auth]
+redirect_urls = [
+  "https://lyria-music-publisher.onrender.com/auth/callback"
+]
+
+[webhooks]
+api_version = "2025-10"
+
+  [[webhooks.subscriptions]]
+  topics = [ "app/uninstalled" ]
+  uri = "/webhooks/app/uninstalled"
+
+  [[webhooks.subscriptions]]
+  compliance_topics = [ "customers/data_request", "customers/redact", "shop/redact" ]
+  uri = "/webhooks/compliance"

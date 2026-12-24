@@ -1,0 +1,11 @@
+{
+  "name": "lyria-music-publisher",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Shopify App Store digital music & beat pack publisher powered by Gemini Lyria 3.5",
+  "scripts": {
+    "start": "python3 server.py",
+    "shopify:deploy": "npx @shopify/cli app deploy",
+    "shopify:info": "npx @shopify/cli app info"
+  }
+}

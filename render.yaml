@@ -1,0 +1,21 @@
+services:
+  - type: web
+    name: lyria-music-publisher
+    runtime: docker
+    plan: free
+    healthCheckPath: /healthz
+    envVars:
+      - key: HOST
+        value: 0.0.0.0
+      - key: PORT
+        value: 8790
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: SHOPIFY_API_KEY
+        sync: false
+      - key: SHOPIFY_API_SECRET
+        sync: false
+      - key: APP_URL
+        sync: false
+      - key: SHOPIFY_SCOPES
+        value: read_products,write_products,write_files
