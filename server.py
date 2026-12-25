@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import base64
+import html
 import json
 import mimetypes
 import os
@@ -334,6 +335,15 @@ class ShopifyPublisherHandler(BaseHTTPRequestHandler):
         }
         mime_type = overrides.get(file_path.suffix.lower()) or mime_type or "application/octet-stream"
         data = file_path.read_bytes()
+        if file_path.name == "index.html" and is_shopify_configured():
+            api_key = os.environ.get("SHOPIFY_API_KEY", "").strip()
+            if api_key and b"app-bridge.js" not in data:
+                snippet = (
+                    f'  <meta name="shopify-api-key" content="{html.escape(api_key, quote=True)}" />\n'
+                    '  <script src="https://cdn.shopify.com/shopifycloud/app-bridge.js"></script>\n'
+                    "</head>"
+                ).encode("utf-8")
+                data = data.replace(b"</head>", snippet, 1)
         total = len(data)
         range_header = self.headers.get("Range") if support_ranges else None
 
