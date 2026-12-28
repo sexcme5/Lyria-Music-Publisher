@@ -129,7 +129,16 @@
     if (state.appBridgeToken) {
       headers.Authorization = `Bearer ${state.appBridgeToken}`;
     }
-    return fetch(url, { ...options, headers });
+    const shopDomain =
+      (state.shop && state.shop.shop_domain) ||
+      new URLSearchParams(window.location.search).get("shop") ||
+      "";
+    let targetUrl = url;
+    if (shopDomain && !/[?&]shop=/.test(targetUrl)) {
+      const sep = targetUrl.includes("?") ? "&" : "?";
+      targetUrl = `${targetUrl}${sep}shop=${encodeURIComponent(shopDomain)}`;
+    }
+    return fetch(targetUrl, { ...options, headers });
   }
 
   function updateHeaderStatus() {
