@@ -87,11 +87,11 @@ def ensure_storage() -> None:
 
 
 def get_gemini_key(override_key: str | None = None) -> str:
+    if override_key and override_key.strip():
+        return override_key.strip()
     env_key = os.environ.get("GEMINI_API_KEY", "").strip()
     if env_key and env_key != "your_paid_tier_gemini_api_key_here":
         return env_key
-    if override_key:
-        return override_key.strip()
     return ""
 
 
@@ -108,6 +108,24 @@ def ext_for_mime(mime_type: str, default: str = "mp3") -> str:
     return default
 
 
+def _extract_error_message(raw_err: str, fallback: str) -> str:
+    try:
+        parsed = json.loads(raw_err)
+    except Exception:
+        return raw_err or fallback
+    if isinstance(parsed, list) and parsed:
+        parsed = parsed[0]
+    if isinstance(parsed, dict):
+        err = parsed.get("error")
+        if isinstance(err, dict) and err.get("message"):
+            return str(err["message"])
+        if isinstance(err, str) and err:
+            return err
+        if parsed.get("message"):
+            return str(parsed["message"])
+    return raw_err or fallback
+
+
 def call_interactions_api(*, api_key: str, body: dict[str, Any], timeout: int = REQUEST_TIMEOUT_SECONDS) -> dict[str, Any]:
     req = urllib.request.Request(
         GEMINI_INTERACTIONS_URL,
@@ -116,21 +134,27 @@ def call_interactions_api(*, api_key: str, body: dict[str, Any], timeout: int = 
         headers={
             "Content-Type": "application/json",
             "Api-Revision": GEMINI_API_REVISION,
-            "x-goog-api-key": api_key,
+            "x-goog-api-key": api_key.strip(),
         },
     )
     try:
         with urllib.request.urlopen(req, timeout=timeout, context=ssl.create_default_context()) as resp:
-            return json.loads(resp.read().decode("utf-8"))
+            parsed = json.loads(resp.read().decode("utf-8"))
+            if isinstance(parsed, list) and parsed and isinstance(parsed[0], dict):
+                return parsed[0]
+            if not isinstance(parsed, dict):
+                raise RuntimeError(f"Unexpected Gemini API response type: {type(parsed).__name__}")
+            return parsed
     except urllib.error.HTTPError as exc:
         raw_err = exc.read().decode("utf-8", errors="replace")
-        try:
-            message = json.loads(raw_err).get("error", {}).get("message") or raw_err
-        except json.JSONDecodeError:
-            message = raw_err or str(exc)
+        message = _extract_error_message(raw_err, str(exc))
         raise RuntimeError(f"Gemini API error ({exc.code}): {message}") from exc
     except urllib.error.URLError as exc:
         raise RuntimeError(f"Network error calling Gemini API: {exc.reason}") from exc
+    except RuntimeError:
+        raise
+    except Exception as exc:
+        raise RuntimeError(f"Error calling Gemini API: {exc}") from exc
 
 
 def extract_outputs(response_json: dict[str, Any]) -> dict[str, Any]:
@@ -711,12 +735,14 @@ class ShopifyPublisherHandler(BaseHTTPRequestHandler):
 
         try:
             resp = call_interactions_api(api_key=gemini_key, body=body)
-        except RuntimeError as exc:
+        except Exception as exc:
             self._send_json({"error": str(exc)}, HTTPStatus.BAD_GATEWAY)
             return
 
         if resp.get("status") == "failed":
-            self._send_json({"error": resp.get("error", {}).get("message") or "Generation failed."}, HTTPStatus.BAD_GATEWAY)
+            err_obj = resp.get("error")
+            err_msg = err_obj.get("message") if isinstance(err_obj, dict) else str(err_obj or "")
+            self._send_json({"error": err_msg or "Generation failed."}, HTTPStatus.BAD_GATEWAY)
             return
 
         outputs = extract_outputs(resp)
