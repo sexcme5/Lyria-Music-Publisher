@@ -30,6 +30,7 @@ from shopify_api import (
     create_shopify_credit_purchase,
     create_shopify_subscription,
     exchange_oauth_token,
+    exchange_session_token_for_offline_token,
     is_shopify_configured,
     local_dev_shop,
     publish_release_to_shopify,
@@ -318,15 +319,25 @@ class ShopifyPublisherHandler(BaseHTTPRequestHandler):
         auth_header = self.headers.get("Authorization", "")
         if auth_header.startswith("Bearer ") and is_shopify_configured():
             token = auth_header[len("Bearer ") :].strip()
-            claims = verify_app_bridge_jwt(
-                token,
-                os.environ.get("SHOPIFY_API_SECRET", ""),
-                os.environ.get("SHOPIFY_API_KEY", ""),
-            )
+            secret = os.environ.get("SHOPIFY_API_SECRET", "").strip()
+            client_id = os.environ.get("SHOPIFY_API_KEY", "").strip()
+            claims = verify_app_bridge_jwt(token, secret, client_id)
             if claims and claims.get("dest"):
                 host = urlparse(claims["dest"]).netloc
                 shop = valid_shop_domain(host)
                 if shop:
+                    existing = STORE.get_shop_with_token(shop)
+                    if not existing or not existing.get("access_token"):
+                        try:
+                            offline_tok = exchange_session_token_for_offline_token(
+                                shop=shop,
+                                session_token=token,
+                                client_id=client_id,
+                                client_secret=secret,
+                            )
+                            STORE.ensure_shop(shop, access_token=offline_tok)
+                        except Exception:
+                            STORE.ensure_shop(shop)
                     return shop
 
         if query_params and query_params.get("shop"):
@@ -427,6 +438,25 @@ class ShopifyPublisherHandler(BaseHTTPRequestHandler):
 <body><h1>Privacy Policy — Lyria Music Publisher</h1>
 <p>Lyria Music Publisher only stores the Shopify store domain, OAuth access token, credit ledger, and generated music release metadata needed to publish digital audio products to your Shopify store.</p>
 <p>We do not sell merchant or customer data. In compliance with Shopify GDPR webhooks (<code>customers/data_request</code>, <code>customers/redact</code>, <code>shop/redact</code>), all store records and generated media files are permanently deleted when a store requests redaction or uninstalls.</p></body></html>"""
+            )
+            return
+
+        if path == "/terms":
+            self._send_html(
+                """<!DOCTYPE html><html lang="en"><head><meta charset="UTF-8"><title>Terms of Service — Lyria Music Publisher</title>
+<style>body{font-family:-apple-system,BlinkMacSystemFont,sans-serif;max-width:720px;margin:48px auto;padding:0 20px;line-height:1.6;color:#111827}h1{margin-bottom:8px}h2{margin-top:24px;font-size:18px}</style></head>
+<body><h1>Terms of Service — Lyria Music Publisher</h1>
+<p>By installing or using Lyria Music Publisher (&ldquo;the App&rdquo;) on your Shopify store, you agree to these Terms of Service.</p>
+<h2>1. Service Description</h2>
+<p>The App enables Shopify merchants to generate original AI audio tracks, cover art, and product copy using Google Gemini models and publish digital audio products to their Shopify store.</p>
+<h2>2. Billing &amp; Credits</h2>
+<p>All subscription plans and credit packs are billed through the Shopify Billing API. You may cancel your subscription or uninstall the App at any time through your Shopify Admin.</p>
+<h2>3. Acceptable Use &amp; Content Responsibility</h2>
+<p>You are responsible for ensuring that prompts, lyrics, metadata, and published digital products comply with applicable copyright laws, Shopify&rsquo;s Acceptable Use Policy, and Google Gemini API terms.</p>
+<h2>4. Availability &amp; Liability</h2>
+<p>The App is provided &ldquo;as is&rdquo; without warranties of uninterrupted availability. To the maximum extent permitted by law, the App developer is not liable for indirect or consequential damages arising from use of the App.</p>
+<h2>5. Data &amp; Uninstallation</h2>
+<p>See our <a href="/privacy">Privacy Policy</a> for details on data handling and automatic deletion upon store uninstallation or GDPR redaction requests.</p></body></html>"""
             )
             return
 

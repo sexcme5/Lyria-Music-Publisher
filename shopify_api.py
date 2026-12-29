@@ -315,6 +315,38 @@ def exchange_oauth_token(*, shop: str, code: str, client_id: str, client_secret:
         return token
 
 
+def exchange_session_token_for_offline_token(
+    *, shop: str, session_token: str, client_id: str, client_secret: str
+) -> str:
+    """Exchange a Shopify App Bridge session JWT for an offline Admin API access token (Shopify Managed Installation)."""
+    url = f"https://{shop}/admin/oauth/access_token"
+    form = urllib.parse.urlencode(
+        {
+            "client_id": client_id,
+            "client_secret": client_secret,
+            "grant_type": "urn:ietf:params:oauth:grant-type:token-exchange",
+            "subject_token": session_token,
+            "subject_token_type": "urn:ietf:params:oauth:token-type:id_token",
+            "requested_token_type": "urn:shopify:params:oauth:token-type:offline-access-token",
+        }
+    ).encode("utf-8")
+    req = urllib.request.Request(
+        url,
+        data=form,
+        method="POST",
+        headers={
+            "Content-Type": "application/x-www-form-urlencoded",
+            "Accept": "application/json",
+        },
+    )
+    with urllib.request.urlopen(req, timeout=30, context=ssl.create_default_context()) as resp:
+        data = json.loads(resp.read().decode("utf-8"))
+        token = data.get("access_token", "")
+        if not token:
+            raise RuntimeError("Shopify token exchange did not return an access_token.")
+        return token
+
+
 def shopify_graphql(*, shop: str, access_token: str, query: str, variables: dict[str, Any] | None = None) -> dict[str, Any]:
     """Execute a Shopify Admin GraphQL API query/mutation."""
     url = f"https://{shop}/admin/api/{SHOPIFY_API_VERSION}/graphql.json"
