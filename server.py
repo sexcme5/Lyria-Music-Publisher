@@ -11,6 +11,7 @@ import os
 import re
 import secrets
 import ssl
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -34,6 +35,7 @@ from shopify_api import (
     is_shopify_configured,
     local_dev_shop,
     publish_release_to_shopify,
+    refresh_offline_token,
     valid_shop_domain,
     verify_app_bridge_jwt,
     verify_shopify_hmac,
@@ -327,15 +329,26 @@ class ShopifyPublisherHandler(BaseHTTPRequestHandler):
                 shop = valid_shop_domain(host)
                 if shop:
                     existing = STORE.get_shop_with_token(shop)
-                    if not existing or not existing.get("access_token"):
+                    expires_at = float((existing or {}).get("token_expires_at") or 0)
+                    needs_fresh = (
+                        not existing
+                        or not existing.get("access_token")
+                        or expires_at <= time.time() + 120
+                    )
+                    if needs_fresh:
                         try:
-                            offline_tok = exchange_session_token_for_offline_token(
+                            tok_data = exchange_session_token_for_offline_token(
                                 shop=shop,
                                 session_token=token,
                                 client_id=client_id,
                                 client_secret=secret,
                             )
-                            STORE.ensure_shop(shop, access_token=offline_tok)
+                            STORE.ensure_shop(
+                                shop,
+                                access_token=tok_data["access_token"],
+                                refresh_token=tok_data["refresh_token"],
+                                token_expires_at=tok_data["expires_at"],
+                            )
                         except Exception:
                             STORE.ensure_shop(shop)
                     return shop
@@ -353,6 +366,31 @@ class ShopifyPublisherHandler(BaseHTTPRequestHandler):
         if not is_shopify_configured():
             return local_dev_shop()
         return ""
+
+    def _get_live_access_token(self, shop_domain: str) -> str:
+        """Return a valid expiring Shopify Admin API access token, refreshing via refresh_token if needed."""
+        shop_row = STORE.get_shop_with_token(shop_domain) or {}
+        token = str(shop_row.get("access_token") or "")
+        refresh_tok = str(shop_row.get("refresh_token") or "")
+        expires_at = float(shop_row.get("token_expires_at") or 0)
+        if refresh_tok and (not token or expires_at <= time.time() + 120) and is_shopify_configured():
+            try:
+                tok_data = refresh_offline_token(
+                    shop=shop_domain,
+                    refresh_token=refresh_tok,
+                    client_id=os.environ.get("SHOPIFY_API_KEY", "").strip(),
+                    client_secret=os.environ.get("SHOPIFY_API_SECRET", "").strip(),
+                )
+                STORE.ensure_shop(
+                    shop_domain,
+                    access_token=tok_data["access_token"],
+                    refresh_token=tok_data["refresh_token"],
+                    token_expires_at=tok_data["expires_at"],
+                )
+                return tok_data["access_token"]
+            except Exception:
+                pass
+        return token
 
     def _serve_file(self, file_path: Path, *, support_ranges: bool = False, attachment: bool = False) -> None:
         if not file_path.is_file():
@@ -609,12 +647,17 @@ class ShopifyPublisherHandler(BaseHTTPRequestHandler):
             return
 
         try:
-            access_token = exchange_oauth_token(shop=shop, code=code, client_id=client_id, client_secret=secret)
+            tok_data = exchange_oauth_token(shop=shop, code=code, client_id=client_id, client_secret=secret)
         except Exception as exc:
             self._send_json({"error": f"OAuth exchange failed: {exc}"}, HTTPStatus.BAD_GATEWAY)
             return
 
-        STORE.ensure_shop(shop, access_token=access_token)
+        STORE.ensure_shop(
+            shop,
+            access_token=tok_data["access_token"],
+            refresh_token=tok_data["refresh_token"],
+            token_expires_at=tok_data["expires_at"],
+        )
         self._send_redirect(f"https://{shop}/admin/apps/{client_id}")
 
     def _handle_webhook_uninstall(self) -> None:
@@ -657,8 +700,7 @@ class ShopifyPublisherHandler(BaseHTTPRequestHandler):
                 self._send_json({"error": "Invalid plan_id"}, HTTPStatus.BAD_REQUEST)
                 return
 
-            shop_row = STORE.get_shop_with_token(shop_domain) or {}
-            token = shop_row.get("access_token", "")
+            token = self._get_live_access_token(shop_domain)
             return_url = f"{self._app_origin()}/api/billing/confirm?shop={urllib.parse.quote(shop_domain)}&kind=plan&id={plan_id}"
             res = create_shopify_subscription(shop=shop_domain, access_token=token, plan_id=plan_id, return_url=return_url)
             if res["mode"] == "local_preview":
@@ -688,8 +730,7 @@ class ShopifyPublisherHandler(BaseHTTPRequestHandler):
                 self._send_json({"error": "Invalid pack_id"}, HTTPStatus.BAD_REQUEST)
                 return
 
-            shop_row = STORE.get_shop_with_token(shop_domain) or {}
-            token = shop_row.get("access_token", "")
+            token = self._get_live_access_token(shop_domain)
             return_url = f"{self._app_origin()}/api/billing/confirm?shop={urllib.parse.quote(shop_domain)}&kind=pack&id={pack_id}"
             res = create_shopify_credit_purchase(shop=shop_domain, access_token=token, pack_id=pack_id, return_url=return_url)
             if res["mode"] == "local_preview":
@@ -1026,8 +1067,7 @@ class ShopifyPublisherHandler(BaseHTTPRequestHandler):
                     preview_bytes = pp.read_bytes()
                     preview_mime = "audio/wav" if pp.suffix == ".wav" else "audio/mpeg"
 
-            shop_row = STORE.get_shop_with_token(shop_domain) or {}
-            token = shop_row.get("access_token", "")
+            token = self._get_live_access_token(shop_domain)
             public_preview_url = f"{self._app_origin()}{release['preview_url']}"
 
             pub = publish_release_to_shopify(

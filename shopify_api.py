@@ -178,15 +178,26 @@ class ShopStore:
                 );
                 """
             )
+            cols = {r["name"] for r in conn.execute("PRAGMA table_info(shops)").fetchall()}
+            if "refresh_token" not in cols:
+                conn.execute("ALTER TABLE shops ADD COLUMN refresh_token TEXT NOT NULL DEFAULT ''")
+            if "token_expires_at" not in cols:
+                conn.execute("ALTER TABLE shops ADD COLUMN token_expires_at REAL NOT NULL DEFAULT 0")
 
-    def ensure_shop(self, shop_domain: str, access_token: str = "") -> dict[str, Any]:
+    def ensure_shop(
+        self,
+        shop_domain: str,
+        access_token: str = "",
+        refresh_token: str = "",
+        token_expires_at: float = 0.0,
+    ) -> dict[str, Any]:
         now = datetime.now(timezone.utc).isoformat()
         with self._lock, self._connect() as conn:
             row = conn.execute("SELECT * FROM shops WHERE shop_domain = ?", (shop_domain,)).fetchone()
             if not row:
                 conn.execute(
-                    "INSERT OR IGNORE INTO shops (shop_domain, access_token, plan, credits, installed_at) VALUES (?, ?, 'free_trial', 25, ?)",
-                    (shop_domain, access_token, now),
+                    "INSERT OR IGNORE INTO shops (shop_domain, access_token, refresh_token, token_expires_at, plan, credits, installed_at) VALUES (?, ?, ?, ?, 'free_trial', 25, ?)",
+                    (shop_domain, access_token, refresh_token, float(token_expires_at or 0.0), now),
                 )
                 conn.execute(
                     "INSERT INTO credit_ledger (shop_domain, delta, reason, ref_id, created_at) VALUES (?, 25, 'trial_credits', '', ?)",
@@ -194,8 +205,8 @@ class ShopStore:
                 )
             elif access_token:
                 conn.execute(
-                    "UPDATE shops SET access_token = ?, uninstalled_at = '' WHERE shop_domain = ?",
-                    (access_token, shop_domain),
+                    "UPDATE shops SET access_token = ?, refresh_token = ?, token_expires_at = ?, uninstalled_at = '' WHERE shop_domain = ?",
+                    (access_token, refresh_token, float(token_expires_at or 0.0), shop_domain),
                 )
             row = conn.execute("SELECT * FROM shops WHERE shop_domain = ?", (shop_domain,)).fetchone()
         return self._public_shop(row)
@@ -220,7 +231,7 @@ class ShopStore:
         now = datetime.now(timezone.utc).isoformat()
         with self._connect() as conn:
             conn.execute(
-                "UPDATE shops SET access_token = '', uninstalled_at = ? WHERE shop_domain = ?",
+                "UPDATE shops SET access_token = '', refresh_token = '', token_expires_at = 0, uninstalled_at = ? WHERE shop_domain = ?",
                 (now, shop_domain),
             )
 
@@ -302,23 +313,30 @@ class ShopStore:
         return existing
 
 
-def exchange_oauth_token(*, shop: str, code: str, client_id: str, client_secret: str) -> str:
-    """Exchange Shopify OAuth authorization code for a permanent offline access token."""
+def exchange_oauth_token(*, shop: str, code: str, client_id: str, client_secret: str) -> dict[str, Any]:
+    """Exchange Shopify OAuth authorization code for an expiring offline access token."""
     url = f"https://{shop}/admin/oauth/access_token"
-    payload = json.dumps({"client_id": client_id, "client_secret": client_secret, "code": code}).encode("utf-8")
+    payload = json.dumps(
+        {"client_id": client_id, "client_secret": client_secret, "code": code, "expiring": 1}
+    ).encode("utf-8")
     req = urllib.request.Request(url, data=payload, method="POST", headers={"Content-Type": "application/json"})
     with urllib.request.urlopen(req, timeout=30, context=ssl.create_default_context()) as resp:
         data = json.loads(resp.read().decode("utf-8"))
         token = data.get("access_token", "")
         if not token:
             raise RuntimeError("Shopify did not return an access_token.")
-        return token
+        expires_in = int(data.get("expires_in") or 3600)
+        return {
+            "access_token": token,
+            "refresh_token": str(data.get("refresh_token") or ""),
+            "expires_at": time.time() + expires_in,
+        }
 
 
 def exchange_session_token_for_offline_token(
     *, shop: str, session_token: str, client_id: str, client_secret: str
-) -> str:
-    """Exchange a Shopify App Bridge session JWT for an offline Admin API access token (Shopify Managed Installation)."""
+) -> dict[str, Any]:
+    """Exchange a Shopify App Bridge session JWT for an expiring offline Admin API access token."""
     url = f"https://{shop}/admin/oauth/access_token"
     form = urllib.parse.urlencode(
         {
@@ -328,6 +346,7 @@ def exchange_session_token_for_offline_token(
             "subject_token": session_token,
             "subject_token_type": "urn:ietf:params:oauth:token-type:id_token",
             "requested_token_type": "urn:shopify:params:oauth:token-type:offline-access-token",
+            "expiring": "1",
         }
     ).encode("utf-8")
     req = urllib.request.Request(
@@ -344,7 +363,47 @@ def exchange_session_token_for_offline_token(
         token = data.get("access_token", "")
         if not token:
             raise RuntimeError("Shopify token exchange did not return an access_token.")
-        return token
+        expires_in = int(data.get("expires_in") or 3600)
+        return {
+            "access_token": token,
+            "refresh_token": str(data.get("refresh_token") or ""),
+            "expires_at": time.time() + expires_in,
+        }
+
+
+def refresh_offline_token(
+    *, shop: str, refresh_token: str, client_id: str, client_secret: str
+) -> dict[str, Any]:
+    """Refresh an expired Shopify offline access token using its refresh_token."""
+    url = f"https://{shop}/admin/oauth/access_token"
+    form = urllib.parse.urlencode(
+        {
+            "client_id": client_id,
+            "client_secret": client_secret,
+            "grant_type": "refresh_token",
+            "refresh_token": refresh_token,
+        }
+    ).encode("utf-8")
+    req = urllib.request.Request(
+        url,
+        data=form,
+        method="POST",
+        headers={
+            "Content-Type": "application/x-www-form-urlencoded",
+            "Accept": "application/json",
+        },
+    )
+    with urllib.request.urlopen(req, timeout=30, context=ssl.create_default_context()) as resp:
+        data = json.loads(resp.read().decode("utf-8"))
+        token = data.get("access_token", "")
+        if not token:
+            raise RuntimeError("Shopify token refresh did not return an access_token.")
+        expires_in = int(data.get("expires_in") or 3600)
+        return {
+            "access_token": token,
+            "refresh_token": str(data.get("refresh_token") or refresh_token),
+            "expires_at": time.time() + expires_in,
+        }
 
 
 def shopify_graphql(*, shop: str, access_token: str, query: str, variables: dict[str, Any] | None = None) -> dict[str, Any]:
